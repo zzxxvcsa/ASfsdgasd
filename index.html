@@ -144,6 +144,7 @@ nav svg{display:block;margin:0 auto 2px;width:23px;height:23px;fill:none;stroke:
 .clock{font:700 64px/1 Georgia,serif;text-align:center;margin:18px 0 6px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
 #tm{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--tx2)}
 .stat b.t{font-size:23px}
+.row>.btn{flex:1;width:auto}
 /* ---------- переходы между экранами ---------- */
 @keyframes inU{from{opacity:0;transform:translateY(20px) scale(.97)}}
 @keyframes inF{from{opacity:0;transform:translateX(38px)}}
@@ -224,34 +225,55 @@ function applyLens(root){
 }
 
 /* ---------- Хранилище: Telegram CloudStorage + запасной localStorage ---------- */
-let D = { words: [], sessions: 0, ok: 0, bad: 0, time: 0, log: [], active: null };
+let D = { words: [], sessions: 0, ok: 0, bad: 0, time: 0, log: [], active: null, ts: 0 };
 const CS = tg && tg.CloudStorage && tg.isVersionAtLeast && tg.isVersionAtLeast('6.9') ? tg.CloudStorage : null;
 const csGet  = k  => new Promise(r => CS.getItem(k, (e,v) => r(e ? '' : v)));
 const csGets = ks => new Promise(r => CS.getItems(ks, (e,v) => r(e ? {} : v)));
 const csSet  = (k,v) => new Promise(r => CS.setItem(k, v, e => r(!e)));
 const csDel  = ks => new Promise(r => CS.removeItems(ks, () => r()));
-let savedN = 0, tmr;
+const lsRead = () => { try { return localStorage.getItem('vocab') || ''; } catch(e) { return ''; } };
+const parse = s => { try { return s ? JSON.parse(s) : null; } catch(e) { return null; } };
+let cur = [], tmr, busy = false, dirty = false, ctr = 0;
+/* Облако пишется «снимками»: сначала новые куски, потом указатель p, потом удаляются старые.
+   Так при обрыве записи всегда остаётся целая старая версия. Копия в localStorage пишется мгновенно. */
+async function readCloud(){
+  if (!CS) return '';
+  const p = await csGet('p');
+  if (p) { const [ver, n] = p.split(':'); const ks = [...Array(+n).keys()].map(i => 's' + ver + '_' + i); const v = await csGets(ks); cur = ks; return ks.map(k => v[k] || '').join(''); }
+  const n = +(await csGet('n')) || 0;                 /* старый формат */
+  if (!n) return '';
+  const ks = [...Array(n).keys()].map(i => 'd' + i); const v = await csGets(ks); cur = ['n', ...ks];
+  return ks.map(k => v[k] || '').join('');
+}
 async function load(){
-  let raw = '';
-  if (CS) {
-    const n = +(await csGet('n')) || 0;
-    if (n) { const ks = [...Array(n).keys()].map(i => 'd'+i); const v = await csGets(ks); raw = ks.map(k => v[k] || '').join(''); savedN = n; }
+  const c = parse(await readCloud()), l = parse(lsRead());
+  const best = c && l ? ((l.ts || 0) > (c.ts || 0) ? l : c) : (c || l);
+  if (best) D = Object.assign(D, best);
+  if (!Array.isArray(D.log)) D.log = [];
+  const sum = D.log.reduce((a, x) => a + (x.ms || 0), 0);
+  if (D.log.length < 500 && sum > (D.time || 0)) D.time = sum;
+  if (best && best === l && (!c || (l.ts || 0) > (c.ts || 0))) flush();
+}
+function save(){ D.ts = Date.now(); clearTimeout(tmr); tmr = setTimeout(flush, 250); }
+function flush(){
+  clearTimeout(tmr); D.ts = Date.now();
+  try { localStorage.setItem('vocab', JSON.stringify(D)); } catch(e) {}
+  dirty = true; if (!busy) pump();
+}
+async function pump(){
+  if (!CS) { dirty = false; return; }
+  busy = true;
+  while (dirty) {
+    dirty = false;
+    const raw = JSON.stringify(D), ver = Date.now().toString(36) + (ctr++).toString(36), ch = raw.match(/[\s\S]{1,3000}/g) || [''];
+    const ks = ch.map((_, i) => 's' + ver + '_' + i); let ok = true;
+    for (let i = 0; i < ch.length && ok; i++) ok = await csSet(ks[i], ch[i]);
+    if (ok) ok = await csSet('p', ver + ':' + ch.length);
+    if (!ok) { await csDel(ks); break; }
+    const old = cur; cur = ks; if (old.length) await csDel(old);
   }
-  if (!raw) { try { raw = localStorage.getItem('vocab') || ''; } catch(e){} }
-  try { if (raw) D = Object.assign(D, JSON.parse(raw)); } catch(e){}
+  busy = false;
 }
-function save(){ clearTimeout(tmr); tmr = setTimeout(flush, 300); }
-async function flush(){
-  const raw = JSON.stringify(D);
-  try { localStorage.setItem('vocab', raw); } catch(e){}
-  if (!CS) return;
-  const ch = raw.match(/[\s\S]{1,3000}/g) || [''];
-  for (let i=0;i<ch.length;i++) await csSet('d'+i, ch[i]);
-  await csSet('n', String(ch.length));
-  if (savedN > ch.length) await csDel([...Array(savedN-ch.length).keys()].map(i => 'd'+(ch.length+i)));
-  savedN = ch.length;
-}
-document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
 
 /* ---------- Состояние и навигация ---------- */
 let tab = 'train', Q = null, S = { dir:'en-ru', mode:'write', count:10, src:'all' }, q = '';
@@ -299,22 +321,22 @@ function persistActive(){
   else D.active = { ids: Q.list.map(w => w.id), i: Q.answered, ok: Q.ok, wrong: Q.wrong.map(w => w.id), dir: Q.dir, mode: Q.mode, streak: Q.streak, best: Q.best, el: elapsed(), time: Q.time || 0 };
   save();
 }
-function pauseT(){ if (Q && !Q.done && Q.t0) { Q.el += Date.now() - Q.t0; Q.t0 = null; } if (Q && !Q.done) { persistActive(); clearTimeout(tmr); flush(); } }
+function pauseT(){ if (Q && !Q.done && Q.t0) { Q.el += Date.now() - Q.t0; Q.t0 = null; } if (Q && !Q.done) persistActive(); }
 function resumeT(){ if (Q && !Q.done && !Q.frozen && !Q.t0) Q.t0 = Date.now(); }
-document.addEventListener('visibilitychange', () => document.hidden ? pauseT() : resumeT());
-addEventListener('pagehide', pauseT);
+document.addEventListener('visibilitychange', () => { if (document.hidden) { pauseT(); flush(); } else resumeT(); });
+addEventListener('pagehide', () => { pauseT(); flush(); });
 let tick = 0;
 setInterval(() => { if (Q && !Q.done && !document.hidden) { updateClock(); if (++tick % 10 === 0) persistActive(); } }, 1000);
 function finishQuiz(){
   const ms = Math.round((Q.time || elapsed()) / 1000) * 1000; Q.time = ms;
   D.sessions++; D.time = (D.time || 0) + ms;
   D.log.push({ t: Date.now(), ms, n: Q.list.length, ok: Q.ok }); if (D.log.length > 500) D.log.splice(0, D.log.length - 500);
-  Q.done = true; D.active = null; save(); render('u');
+  Q.done = true; D.active = null; flush(); render('u');
 }
 function restore(){
   const a = D.active; if (!a) return false;
   const by = new Map(D.words.map(w => [w.id, w])), list = a.ids.map(id => by.get(id)).filter(Boolean);
-  if (!list.length || list.length !== a.ids.length) { D.active = null; save(); return false; }
+  if (!list.length || list.length !== a.ids.length) { D.active = null; flush(); return false; }
   Q = { list, i: a.i, ok: a.ok, wrong: a.wrong.map(id => by.get(id)).filter(Boolean), dir: a.dir, mode: a.mode, done: false,
         streak: a.streak, best: a.best, answered: a.i, el: a.el, t0: null, frozen: false, time: a.time || 0 };
   if (a.i >= list.length) { Q.time = a.time || a.el; Q.frozen = true; finishQuiz(); return true; }
@@ -333,10 +355,16 @@ const seg = (k, opts) => { const i = Math.max(0, opts.findIndex(o => o[0] === S[
 function setCount(n, el){ S.count = n; document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === el)); $('.num').value = ''; hapSel(); }
 function customCount(el){ S.count = Math.max(0, +el.value || 0); document.querySelectorAll('.chip').forEach(c => c.classList.remove('on')); }
 
+function resumeCard(){
+  const a = D.active; if (!a) return '';
+  return `<div class="card"><b>Незавершённая тренировка</b><div style="color:var(--tx2);margin:2px 0 12px">Отвечено ${a.i} из ${a.ids.length} · ⏱ ${fmtClock(a.el)}. Время вне тренировки не считается.</div>
+    <div class="row"><button class="btn" onclick="restore()">Продолжить</button><button class="btn alt" onclick="dropActive()">Отменить</button></div></div>`;
+}
+function dropActive(){ ask('Отменить незавершённую тренировку? Её время не будет засчитано.', () => { D.active = null; flush(); render(); }); }
 function renderTrain(){
   const total = D.words.length, ne = errWords().length;
   if (S.src === 'err' && !ne) S.src = 'all';
-  $('#app').innerHTML = `<h2>Тренировка</h2>
+  $('#app').innerHTML = `<h2>Тренировка</h2>${resumeCard()}
   ${total ? '' : `<div class="card empty">Словарь пуст. Добавьте слова на вкладке «Словарь».</div>`}
   <div><h3>Направление</h3>${seg('dir', [['ru-en','🇷🇺 → 🇺🇸'],['en-ru','🇺🇸 → 🇷🇺']])}</div>
   <div><h3>Режим</h3>${seg('mode', [['write','✍️ Писать'],['choose','☑️ Выбирать']])}</div>
@@ -392,7 +420,7 @@ function renderQuiz(){
   hudUpdate();
   if (Q.mode === 'write') setTimeout(() => $('#inp') && $('#inp').focus({ preventScroll:true }), 350);
 }
-function quit(){ ask('Выйти из тренировки? Она не будет засчитана, время не сохранится.', () => { Q = null; D.active = null; save(); render('b'); }); }
+function quit(){ ask('Выйти из тренировки? Она не будет засчитана, время не сохранится.', () => { Q = null; D.active = null; flush(); render('b'); }); }
 function record(ok){
   const c = Q.cur; if (c.answered) return;
   c.answered = true;
@@ -401,7 +429,7 @@ function record(ok){
   else { w.bad++; D.bad++; w.err = true; Q.wrong.push(w); Q.streak = 0; }
   Q.answered = Q.i + 1;
   if (Q.answered >= Q.list.length) { Q.el = elapsed(); Q.t0 = null; Q.frozen = true; Q.time = Q.el; }
-  persistActive(); hap(ok ? 'success' : 'error'); hudUpdate(ok ? '#hg' : '#hr');
+  persistActive(); if (Q.frozen) flush(); hap(ok ? 'success' : 'error'); hudUpdate(ok ? '#hg' : '#hr');
 }
 function after(ok){
   const c = Q.cur, last = Q.i === Q.list.length - 1;
@@ -532,7 +560,7 @@ function renderStats(){
   <div class="hint">Слово уходит из списка ошибок после верного ответа.</div>`;
 }
 
-load().then(() => { if (!restore()) render('u'); });
+load().then(() => { const a = D.active; if (a && a.i >= a.ids.length && restore()) return; render('u'); });
 </script>
 </body>
 </html>
