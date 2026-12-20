@@ -132,11 +132,11 @@ nav svg{display:block;margin:0 auto 2px;width:23px;height:23px;fill:none;stroke:
 .hero .col{flex:1;display:grid;gap:12px}
 .hero .col b{font:700 28px/1 Georgia,serif;display:block}.hero .col span{font-size:13px;color:var(--tx2)}
 .list{border-radius:24px;padding:4px 14px;overflow:hidden}
-.item{position:relative;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 2px;width:100%;text-align:left;border-bottom:1px solid rgb(127 127 127/.2);overflow:hidden}
+.item{position:relative;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 2px;width:100%;text-align:left;border-bottom:1px solid rgb(127 127 127/.2)}
 .item:last-child{border-bottom:0}
 .item b{font-weight:600}.item small{color:var(--tx2);white-space:nowrap;position:relative}
 .item>span{position:relative}
-.eb{position:absolute;left:-14px;top:0;bottom:0;width:var(--w);background:linear-gradient(90deg,rgb(229 72 77/.32),transparent);transform-origin:left;animation:grow .8s cubic-bezier(.2,.8,.2,1) both;animation-delay:var(--d)}
+.eb{position:absolute;left:-8px;top:6px;bottom:6px;width:calc(var(--w) + 8px);max-width:calc(100% + 16px);border-radius:14px;background:linear-gradient(90deg,rgb(229 72 77/.26),rgb(229 72 77/.03));transform-origin:left;animation:grow .8s cubic-bezier(.2,.8,.2,1) both;animation-delay:var(--d)}
 @keyframes grow{from{transform:scaleX(0)}}
 .empty{color:var(--tx2);text-align:center;padding:24px 0}
 .hint{color:var(--tx2);font-size:13px;margin-top:10px;text-align:center}
@@ -288,7 +288,10 @@ const ring = p => `<svg class="ring" viewBox="0 0 120 120"><defs><linearGradient
 const elapsed = () => Q ? Q.el + (Q.t0 ? Date.now() - Q.t0 : 0) : 0;
 const pad = n => String(n).padStart(2, '0');
 function fmtClock(ms){ const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + ':' + pad(m) : pad(m)) + ':' + pad(s % 60); }
-function fmtTotal(ms){ const m = Math.round(ms / 60000), h = Math.floor(m / 60); return h ? h + ' ч ' + (m % 60) + ' мин' : m ? m + ' мин' : Math.round(ms / 1000) + ' сек'; }
+function fmtTotal(ms){
+  const s = Math.floor(ms / 1000), d = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), c = s % 60;
+  return d ? d + ' д ' + hh + ' ч' : hh ? hh + ' ч ' + m + ' мин' : m ? m + ' мин ' + c + ' сек' : c + ' сек';
+}
 function updateClock(){ const e = $('#tm'); if (e && Q) e.textContent = '⏱ ' + fmtClock(elapsed()); }
 /* состояние незавершённой тренировки хранится вместе со словарём, время идёт только пока приложение открыто */
 function persistActive(){
@@ -303,7 +306,7 @@ addEventListener('pagehide', pauseT);
 let tick = 0;
 setInterval(() => { if (Q && !Q.done && !document.hidden) { updateClock(); if (++tick % 10 === 0) persistActive(); } }, 1000);
 function finishQuiz(){
-  const ms = Q.time || elapsed(); Q.time = ms;
+  const ms = Math.round((Q.time || elapsed()) / 1000) * 1000; Q.time = ms;
   D.sessions++; D.time = (D.time || 0) + ms;
   D.log.push({ t: Date.now(), ms, n: Q.list.length, ok: Q.ok }); if (D.log.length > 500) D.log.splice(0, D.log.length - 500);
   Q.done = true; D.active = null; save(); render('u');
