@@ -141,6 +141,9 @@ nav svg{display:block;margin:0 auto 2px;width:23px;height:23px;fill:none;stroke:
 .empty{color:var(--tx2);text-align:center;padding:24px 0}
 .hint{color:var(--tx2);font-size:13px;margin-top:10px;text-align:center}
 
+.clock{font:700 64px/1 Georgia,serif;text-align:center;margin:18px 0 6px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+#tm{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--tx2)}
+.stat b.t{font-size:23px}
 /* ---------- переходы между экранами ---------- */
 @keyframes inU{from{opacity:0;transform:translateY(20px) scale(.97)}}
 @keyframes inF{from{opacity:0;transform:translateX(38px)}}
@@ -221,7 +224,7 @@ function applyLens(root){
 }
 
 /* ---------- Хранилище: Telegram CloudStorage + запасной localStorage ---------- */
-let D = { words: [], sessions: 0, ok: 0, bad: 0 };
+let D = { words: [], sessions: 0, ok: 0, bad: 0, time: 0, log: [], active: null };
 const CS = tg && tg.CloudStorage && tg.isVersionAtLeast && tg.isVersionAtLeast('6.9') ? tg.CloudStorage : null;
 const csGet  = k  => new Promise(r => CS.getItem(k, (e,v) => r(e ? '' : v)));
 const csGets = ks => new Promise(r => CS.getItems(ks, (e,v) => r(e ? {} : v)));
@@ -281,6 +284,41 @@ function countUp(el, to, d = 800){
 }
 const ring = p => `<svg class="ring" viewBox="0 0 120 120"><defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--acc)"/><stop offset="1" style="stop-color:var(--b2)"/></linearGradient></defs><circle cx="60" cy="60" r="52" class="rt"/><circle cx="60" cy="60" r="52" class="rf" style="--off:${327*(1-p/100)}"/></svg>`;
 
+/* ---------- Время обучения ---------- */
+const elapsed = () => Q ? Q.el + (Q.t0 ? Date.now() - Q.t0 : 0) : 0;
+const pad = n => String(n).padStart(2, '0');
+function fmtClock(ms){ const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + ':' + pad(m) : pad(m)) + ':' + pad(s % 60); }
+function fmtTotal(ms){ const m = Math.round(ms / 60000), h = Math.floor(m / 60); return h ? h + ' ч ' + (m % 60) + ' мин' : m ? m + ' мин' : Math.round(ms / 1000) + ' сек'; }
+function updateClock(){ const e = $('#tm'); if (e && Q) e.textContent = '⏱ ' + fmtClock(elapsed()); }
+/* состояние незавершённой тренировки хранится вместе со словарём, время идёт только пока приложение открыто */
+function persistActive(){
+  if (!Q || Q.done) D.active = null;
+  else D.active = { ids: Q.list.map(w => w.id), i: Q.answered, ok: Q.ok, wrong: Q.wrong.map(w => w.id), dir: Q.dir, mode: Q.mode, streak: Q.streak, best: Q.best, el: elapsed(), time: Q.time || 0 };
+  save();
+}
+function pauseT(){ if (Q && !Q.done && Q.t0) { Q.el += Date.now() - Q.t0; Q.t0 = null; } if (Q && !Q.done) { persistActive(); clearTimeout(tmr); flush(); } }
+function resumeT(){ if (Q && !Q.done && !Q.frozen && !Q.t0) Q.t0 = Date.now(); }
+document.addEventListener('visibilitychange', () => document.hidden ? pauseT() : resumeT());
+addEventListener('pagehide', pauseT);
+let tick = 0;
+setInterval(() => { if (Q && !Q.done && !document.hidden) { updateClock(); if (++tick % 10 === 0) persistActive(); } }, 1000);
+function finishQuiz(){
+  const ms = Q.time || elapsed(); Q.time = ms;
+  D.sessions++; D.time = (D.time || 0) + ms;
+  D.log.push({ t: Date.now(), ms, n: Q.list.length, ok: Q.ok }); if (D.log.length > 500) D.log.splice(0, D.log.length - 500);
+  Q.done = true; D.active = null; save(); render('u');
+}
+function restore(){
+  const a = D.active; if (!a) return false;
+  const by = new Map(D.words.map(w => [w.id, w])), list = a.ids.map(id => by.get(id)).filter(Boolean);
+  if (!list.length || list.length !== a.ids.length) { D.active = null; save(); return false; }
+  Q = { list, i: a.i, ok: a.ok, wrong: a.wrong.map(id => by.get(id)).filter(Boolean), dir: a.dir, mode: a.mode, done: false,
+        streak: a.streak, best: a.best, answered: a.i, el: a.el, t0: null, frozen: false, time: a.time || 0 };
+  if (a.i >= list.length) { Q.time = a.time || a.el; Q.frozen = true; finishQuiz(); return true; }
+  Q.t0 = document.hidden ? null : Date.now();
+  render('u'); toast('Тренировка продолжена'); return true;
+}
+
 /* ---------- Тренировка ---------- */
 function segSet(b, k, v, i){
   if (k === 'src' && v === 'err' && !errWords().length) return toast('Ошибок пока нет');
@@ -312,18 +350,19 @@ function startQuiz(words){
   if (pool.length < 2 && S.mode === 'choose') return toast('Для выбора нужно хотя бы 2 слова в словаре');
   const n = Math.min(S.count, pool.length);
   if (S.count > pool.length) toast(`Доступно слов: ${pool.length}`);
-  Q = { list: shuffle(pool).slice(0, n), i:0, ok:0, wrong:[], dir:S.dir, mode:S.mode, done:false, streak:0, best:0 };
+  Q = { list: shuffle(pool).slice(0, n), i:0, ok:0, wrong:[], dir:S.dir, mode:S.mode, done:false, streak:0, best:0, answered:0, el:0, t0:Date.now(), frozen:false, time:0 };
+  persistActive();
   hapSel(); render('u');
 }
 const hudHTML = () => `<div class="hud" id="hud"><div class="hr"><button class="x" onclick="quit()" aria-label="Выйти">✕</button>
   <div class="trk"><i id="fill"></i></div><span class="cnt" id="cnt"></span></div>
-  <div class="hr2"><span class="c g" id="hg"></span><span class="c r" id="hr"></span><span id="hs"></span></div></div><div id="qbody"></div>`;
+  <div class="hr2"><span class="c g" id="hg"></span><span class="c r" id="hr"></span><span id="hs"></span><span id="tm"></span></div></div><div id="qbody"></div>`;
 function hudUpdate(bump){
   const n = Q.list.length, done = Q.i + (Q.cur && Q.cur.answered ? 1 : 0);
   $('#fill').style.width = done / n * 100 + '%';
   $('#cnt').textContent = (Q.i + 1) + ' / ' + n;
   $('#hg').textContent = '✓ ' + Q.ok; $('#hr').textContent = '✗ ' + Q.wrong.length;
-  $('#hs').textContent = Q.streak >= 2 ? '🔥 ' + Q.streak : '';
+  $('#hs').textContent = Q.streak >= 2 ? '🔥 ' + Q.streak : ''; updateClock();
   if (bump) { const e = $(bump); e.classList.remove('bump'); void e.offsetWidth; e.classList.add('bump'); }
 }
 function renderQuiz(){
@@ -350,14 +389,16 @@ function renderQuiz(){
   hudUpdate();
   if (Q.mode === 'write') setTimeout(() => $('#inp') && $('#inp').focus({ preventScroll:true }), 350);
 }
-function quit(){ ask('Выйти из тренировки? Уже данные ответы сохранены.', () => { Q = null; render('b'); }); }
+function quit(){ ask('Выйти из тренировки? Она не будет засчитана, время не сохранится.', () => { Q = null; D.active = null; save(); render('b'); }); }
 function record(ok){
   const c = Q.cur; if (c.answered) return;
   c.answered = true;
   const w = D.words.find(x => x.id === c.w.id);
   if (ok) { w.ok++; D.ok++; Q.ok++; w.err = false; Q.streak++; Q.best = Math.max(Q.best, Q.streak); }
   else { w.bad++; D.bad++; w.err = true; Q.wrong.push(w); Q.streak = 0; }
-  save(); hap(ok ? 'success' : 'error'); hudUpdate(ok ? '#hg' : '#hr');
+  Q.answered = Q.i + 1;
+  if (Q.answered >= Q.list.length) { Q.el = elapsed(); Q.t0 = null; Q.frozen = true; Q.time = Q.el; }
+  persistActive(); hap(ok ? 'success' : 'error'); hudUpdate(ok ? '#hg' : '#hr');
 }
 function after(ok){
   const c = Q.cur, last = Q.i === Q.list.length - 1;
@@ -378,15 +419,18 @@ function check(skip){
   record(ok); $('#inp').disabled = true; $('#act').remove(); after(ok);
 }
 function next(){
-  if (++Q.i >= Q.list.length) { D.sessions++; save(); Q.done = true; render('u'); } else render();
+  if (Q.done) return;
+  if (++Q.i >= Q.list.length) finishQuiz(); else render();
 }
 function renderResult(){
-  const n = Q.list.length, pct = Math.round(Q.ok / n * 100);
-  const title = pct >= 90 ? 'Отличный результат!' : pct >= 60 ? 'Хорошо!' : 'Есть над чем поработать';
-  $('#app').innerHTML = `<div class="rwrap"><div class="ringbox">${ring(pct)}<div class="rc"><span data-n="${pct}">0</span><small>%</small></div></div></div>
-    <div class="rtitle">${title}</div><div class="sub">Верно ${Q.ok} из ${n}${Q.best >= 3 ? ' · серия 🔥 ' + Q.best : ''}</div>
-    ${Q.wrong.length ? `<h3>Ошибки (${Q.wrong.length})</h3><div class="list">${Q.wrong.map(w => `<div class="item"><b>${esc(w.en)}</b><span>${esc(w.ru)}</span></div>`).join('')}</div>
-    <div style="height:14px"></div><button class="btn" onclick="repeatWrong()">Повторить ошибки</button><div style="height:8px"></div>` : ''}
+  const n = Q.list.length, bad = Q.wrong.length;
+  $('#app').innerHTML = `<div class="rtitle" style="margin-top:34px">Тренировка завершена!</div>
+    <div class="clock">${fmtClock(Q.time)}</div><div class="sub">Время прохождения тренировки</div>
+    <div class="list"><div class="item"><span>Всего слов</span><b>${n}</b></div>
+      <div class="item"><span>Правильных ответов</span><b style="color:var(--ok)">${Q.ok}</b></div>
+      <div class="item"><span>Неправильных ответов</span><b style="color:var(--bad)">${bad}</b></div></div>
+    ${bad ? `<h3>Ошибки</h3><div class="list">${Q.wrong.map(w => `<div class="item"><b>${esc(w.en)}</b><span>${esc(w.ru)}</span></div>`).join('')}</div>
+    <div style="height:14px"></div><button class="btn" onclick="repeatWrong()">Повторить ошибки</button><div style="height:8px"></div>` : '<div style="height:14px"></div>'}
     <button class="btn alt" onclick="go('train')">В меню</button>`;
 }
 function repeatWrong(){ const ws = Q.wrong.map(w => ({ ...w })); S.count = ws.length; S.dir = Q.dir; S.mode = Q.mode; startQuiz(ws); }
@@ -472,10 +516,12 @@ function renderStats(){
   const tot = D.ok + D.bad, pct = tot ? Math.round(D.ok / tot * 100) : 0;
   const top = D.words.filter(w => w.bad > 0).sort((a,b) => b.bad - a.bad).slice(0, 15), ne = errWords().length, mx = top.length ? top[0].bad : 1;
   $('#app').innerHTML = `<h2>Статистика</h2>
+  <h3 style="margin-top:0">Общая статистика</h3>
+  <div class="grid"><div class="stat"><b class="t">${fmtTotal(D.time || 0)}</b><span>Всего времени обучения</span></div>
+    <div class="stat"><b data-n="${D.sessions}">0</b><span>Всего тренировок</span></div></div>
   <div class="card hero"><div class="ringbox">${ring(pct)}<div class="rc"><span data-n="${pct}">0</span><small>%</small></div></div>
-    <div class="col"><div><b style="color:var(--ok)" data-n="${D.ok}">0</b><span>правильных</span></div><div><b style="color:var(--bad)" data-n="${D.bad}">0</b><span>неправильных</span></div></div></div>
-  <div class="grid"><div class="stat"><b data-n="${D.words.length}">0</b><span>слов в словаре</span></div>
-    <div class="stat"><b data-n="${D.sessions}">0</b><span>тренировок</span></div></div>
+    <div class="col"><div><b style="color:var(--ok)" data-n="${D.ok}">0</b><span>правильных</span></div><div><b style="color:var(--bad)" data-n="${D.bad}">0</b><span>неправильных</span></div>
+    <div><b data-n="${D.words.length}">0</b><span>слов в словаре</span></div></div></div>
   <h3>Чаще всего ошибаюсь</h3>
   ${top.length ? `<div class="list">${top.map((w,i) => `<div class="item"><i class="eb" style="--w:${Math.max(12, w.bad/mx*100)}%;--d:${i*60}ms"></i><span><b>${esc(w.en)}</b><br>${esc(w.ru)}</span><small style="color:var(--bad)">${w.bad}${w.err ? ' ● не выучено' : ''}</small></div>`).join('')}</div>` : `<div class="empty">Ошибок пока нет</div>`}
   <div style="height:16px"></div>
@@ -483,7 +529,7 @@ function renderStats(){
   <div class="hint">Слово уходит из списка ошибок после верного ответа.</div>`;
 }
 
-load().then(() => render('u'));
+load().then(() => { if (!restore()) render('u'); });
 </script>
 </body>
 </html>
