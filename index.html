@@ -194,7 +194,7 @@ const tg = window.Telegram && Telegram.WebApp;
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm = s => s.toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}\s'-]/gu,'').replace(/\s+/g,' ').trim();
-const variants = s => s.split(/[,;\/]/).map(norm).filter(Boolean);
+const variants = s => s.split(/[,;\/|·•\n]|\s[-–—]\s/).map(norm).filter(Boolean);
 const shuffle = a => { a = a.slice(); for (let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]];} return a; };
 const hap = t => { try { tg && tg.HapticFeedback.notificationOccurred(t); } catch(e){} };
 const hapSel = () => { try { tg && tg.HapticFeedback.selectionChanged(); } catch(e){} };
@@ -225,7 +225,7 @@ function applyLens(root){
 }
 
 /* ---------- Хранилище: Telegram CloudStorage + запасной localStorage ---------- */
-let D = { words: [], sessions: 0, ok: 0, bad: 0, time: 0, log: [], active: null, ts: 0 };
+let D = { words: [], sessions: 0, ok: 0, bad: 0, time: 0, log: [], active: null, ts: 0, byN: null };
 const CS = tg && tg.CloudStorage && tg.isVersionAtLeast && tg.isVersionAtLeast('6.9') ? tg.CloudStorage : null;
 const csGet  = k  => new Promise(r => CS.getItem(k, (e,v) => r(e ? '' : v)));
 const csGets = ks => new Promise(r => CS.getItems(ks, (e,v) => r(e ? {} : v)));
@@ -252,6 +252,7 @@ async function load(){
   if (!Array.isArray(D.log)) D.log = [];
   const sum = D.log.reduce((a, x) => a + (x.ms || 0), 0);
   if (D.log.length < 500 && sum > (D.time || 0)) D.time = sum;
+  if (!D.byN || typeof D.byN !== 'object') { D.byN = {}; D.log.forEach(x => { D.byN[x.n] = (D.byN[x.n] || 0) + 1; }); }
   if (best && best === l && (!c || (l.ts || 0) > (c.ts || 0))) flush();
 }
 function save(){ D.ts = Date.now(); clearTimeout(tmr); tmr = setTimeout(flush, 250); }
@@ -330,6 +331,7 @@ setInterval(() => { if (Q && !Q.done && !document.hidden) { updateClock(); if (+
 function finishQuiz(){
   const ms = Math.round((Q.time || elapsed()) / 1000) * 1000; Q.time = ms;
   D.sessions++; D.time = (D.time || 0) + ms;
+  if (!D.byN) D.byN = {}; D.byN[Q.list.length] = (D.byN[Q.list.length] || 0) + 1;
   D.log.push({ t: Date.now(), ms, n: Q.list.length, ok: Q.ok }); if (D.log.length > 500) D.log.splice(0, D.log.length - 500);
   Q.done = true; D.active = null; flush(); render('u');
 }
@@ -477,7 +479,8 @@ function renderDict(){
     <textarea id="bulk" placeholder="По одному слову на строке:&#10;apple - яблоко&#10;to run - бегать, бежать&#10;house = дом"></textarea>
     <button class="btn" onclick="addBulk()">Добавить список</button></div>
   <input id="srch" placeholder="🔍 Поиск по словарю" value="${esc(q)}" oninput="q=this.value;drawList()">
-  <div id="list"></div>`;
+  <div id="list"></div>
+  ${D.words.length ? `<div style="height:14px"></div><button class="btn red" onclick="wipeDict()">🗑 Удалить весь словарь</button>` : ''}`;
   drawList();
 }
 function drawList(){
@@ -542,7 +545,30 @@ function editWord(id){
   });
 }
 
+function wipeDict(){
+  if (!D.words.length) return toast('Словарь уже пуст');
+  const m = document.createElement('div'); m.className = 'mod';
+  m.innerHTML = `<div class="sheet"><h2 style="margin-top:0">Удалить весь словарь?</h2>
+    <div style="color:var(--tx2);margin-bottom:16px">Будут удалены все слова (${D.words.length}). Статистика и прогресс сохранятся. Это действие нельзя отменить.</div>
+    <button class="btn" id="wok" style="background:linear-gradient(135deg,#e5484d,#ff7a59)">✅ Подтвердить</button><div style="height:8px"></div>
+    <button class="btn alt" id="wcn">❌ Отмена</button></div>`;
+  document.body.appendChild(m);
+  if (LG) m._l = LG(m.querySelector('.sheet'), { rim: 26, edge: 1.1, power: 2.6, dispersion: .15 });
+  m.onclick = e => { if (e.target === m) closeMod(m); };
+  m.querySelector('#wcn').onclick = () => closeMod(m);
+  m.querySelector('#wok').onclick = () => {
+    D.words = []; D.active = null; q = ''; flush(); closeMod(m); renderDict(); hap('success'); toast('Словарь удалён');
+  };
+}
+
 /* ---------- Статистика ---------- */
+const plur = (n, f) => { const a = n % 100, b = n % 10; return a > 10 && a < 20 ? f[2] : b === 1 ? f[0] : b >= 2 && b <= 4 ? f[1] : f[2]; };
+function levelsHTML(){
+  const by = D.byN || {}, ns = Object.keys(by).map(Number).filter(n => by[n] > 0).sort((a, b) => a - b);
+  if (!ns.length) return '';
+  return `<h3>Пройдено тренировок по количеству слов</h3><div class="list">${ns.map(n =>
+    `<div class="item"><span>По ${n} ${n % 10 === 1 && n % 100 !== 11 ? 'слову' : 'слов'}</span><b>${by[n]} ${plur(by[n], ['прохождение', 'прохождения', 'прохождений'])}</b></div>`).join('')}</div>`;
+}
 function renderStats(){
   const tot = D.ok + D.bad, pct = tot ? Math.round(D.ok / tot * 100) : 0;
   const top = D.words.filter(w => w.bad > 0).sort((a,b) => b.bad - a.bad).slice(0, 15), ne = errWords().length, mx = top.length ? top[0].bad : 1;
@@ -553,6 +579,7 @@ function renderStats(){
   <div class="card hero"><div class="ringbox">${ring(pct)}<div class="rc"><span data-n="${pct}">0</span><small>%</small></div></div>
     <div class="col"><div><b style="color:var(--ok)" data-n="${D.ok}">0</b><span>правильных</span></div><div><b style="color:var(--bad)" data-n="${D.bad}">0</b><span>неправильных</span></div>
     <div><b data-n="${D.words.length}">0</b><span>слов в словаре</span></div></div></div>
+  ${levelsHTML()}
   <h3>Чаще всего ошибаюсь</h3>
   ${top.length ? `<div class="list">${top.map((w,i) => `<div class="item"><i class="eb" style="--w:${Math.max(12, w.bad/mx*100)}%;--d:${i*60}ms"></i><span><b>${esc(w.en)}</b><br>${esc(w.ru)}</span><small style="color:var(--bad)">${w.bad}${w.err ? ' ● не выучено' : ''}</small></div>`).join('')}</div>` : `<div class="empty">Ошибок пока нет</div>`}
   <div style="height:16px"></div>
