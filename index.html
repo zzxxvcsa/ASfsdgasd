@@ -145,6 +145,7 @@ nav svg{display:block;margin:0 auto 2px;width:23px;height:23px;fill:none;stroke:
 #tm{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--tx2)}
 .stat b.t{font-size:23px}
 .row>.btn{flex:1;width:auto}
+.wipe{display:block;width:100%;margin:-4px 0 14px;padding:12px;border-radius:18px;font-weight:600;color:var(--bad);background:rgb(229 72 77/.1);box-shadow:inset 0 0 0 1px rgb(229 72 77/.3)}
 /* ---------- переходы между экранами ---------- */
 @keyframes inU{from{opacity:0;transform:translateY(20px) scale(.97)}}
 @keyframes inF{from{opacity:0;transform:translateX(38px)}}
@@ -471,6 +472,7 @@ function repeatWrong(){ const ws = Q.wrong.map(w => ({ ...w })); S.count = ws.le
 /* ---------- Словарь ---------- */
 function renderDict(){
   $('#app').innerHTML = `<h2>Словарь <span style="color:var(--tx2);font-weight:500">· ${D.words.length}</span></h2>
+  ${D.words.length ? `<button class="wipe" onclick="wipeDict()">🗑 Удалить весь словарь</button>` : ''}
   <div class="card"><h3 style="margin-top:0">Одно слово</h3>
     <input id="aen" placeholder="English" autocapitalize="off" autocorrect="off" spellcheck="false">
     <input id="aru" placeholder="Перевод (несколько — через запятую)" onkeydown="if(event.key==='Enter')addOne()">
@@ -479,8 +481,7 @@ function renderDict(){
     <textarea id="bulk" placeholder="По одному слову на строке:&#10;apple - яблоко&#10;to run - бегать, бежать&#10;house = дом"></textarea>
     <button class="btn" onclick="addBulk()">Добавить список</button></div>
   <input id="srch" placeholder="🔍 Поиск по словарю" value="${esc(q)}" oninput="q=this.value;drawList()">
-  <div id="list"></div>
-  ${D.words.length ? `<div style="height:14px"></div><button class="btn red" onclick="wipeDict()">🗑 Удалить весь словарь</button>` : ''}`;
+  <div id="list"></div>`;
   drawList();
 }
 function drawList(){
