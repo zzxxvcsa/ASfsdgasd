@@ -226,7 +226,7 @@ function applyLens(root){
 }
 
 /* ---------- Хранилище: Telegram CloudStorage + запасной localStorage ---------- */
-let D = { words: [], sessions: 0, ok: 0, bad: 0, time: 0, log: [], active: null, ts: 0, byN: null };
+let D = { words: [], sessions: 0, ok: 0, bad: 0, time: 0, log: [], active: null, ts: 0, byN: null, byMode: null };
 const CS = tg && tg.CloudStorage && tg.isVersionAtLeast && tg.isVersionAtLeast('6.9') ? tg.CloudStorage : null;
 const csGet  = k  => new Promise(r => CS.getItem(k, (e,v) => r(e ? '' : v)));
 const csGets = ks => new Promise(r => CS.getItems(ks, (e,v) => r(e ? {} : v)));
@@ -253,6 +253,8 @@ async function load(){
   if (!Array.isArray(D.log)) D.log = [];
   const sum = D.log.reduce((a, x) => a + (x.ms || 0), 0);
   if (D.log.length < 500 && sum > (D.time || 0)) D.time = sum;
+  if (!D.byMode || typeof D.byMode !== 'object') D.byMode = {};
+  ['choose', 'write'].forEach(k => { if (!D.byMode[k] || typeof D.byMode[k] !== 'object') D.byMode[k] = {}; });
   if (!D.byN || typeof D.byN !== 'object') { D.byN = {}; D.log.forEach(x => { D.byN[x.n] = (D.byN[x.n] || 0) + 1; }); }
   if (best && best === l && (!c || (l.ts || 0) > (c.ts || 0))) flush();
 }
@@ -332,8 +334,8 @@ setInterval(() => { if (Q && !Q.done && !document.hidden) { updateClock(); if (+
 function finishQuiz(){
   const ms = Math.round((Q.time || elapsed()) / 1000) * 1000; Q.time = ms;
   D.sessions++; D.time = (D.time || 0) + ms;
-  if (!D.byN) D.byN = {}; D.byN[Q.list.length] = (D.byN[Q.list.length] || 0) + 1;
-  D.log.push({ t: Date.now(), ms, n: Q.list.length, ok: Q.ok }); if (D.log.length > 500) D.log.splice(0, D.log.length - 500);
+  const bm = D.byMode[Q.mode] || (D.byMode[Q.mode] = {}); bm[Q.list.length] = (bm[Q.list.length] || 0) + 1;
+  D.log.push({ t: Date.now(), ms, n: Q.list.length, ok: Q.ok, m: Q.mode }); if (D.log.length > 500) D.log.splice(0, D.log.length - 500);
   Q.done = true; D.active = null; flush(); render('u');
 }
 function restore(){
@@ -564,11 +566,20 @@ function wipeDict(){
 
 /* ---------- Статистика ---------- */
 const plur = (n, f) => { const a = n % 100, b = n % 10; return a > 10 && a < 20 ? f[2] : b === 1 ? f[0] : b >= 2 && b <= 4 ? f[1] : f[2]; };
-function levelsHTML(){
-  const by = D.byN || {}, ns = Object.keys(by).map(Number).filter(n => by[n] > 0).sort((a, b) => a - b);
-  if (!ns.length) return '';
-  return `<h3>Пройдено тренировок по количеству слов</h3><div class="list">${ns.map(n =>
-    `<div class="item"><span>По ${n} ${n % 10 === 1 && n % 100 !== 11 ? 'слову' : 'слов'}</span><b>${by[n]} ${plur(by[n], ['прохождение', 'прохождения', 'прохождений'])}</b></div>`).join('')}</div>`;
+const PRESETS_L = [1, 5, 10, 20, 30, 50];
+const wordsW = n => n % 10 === 1 && n % 100 !== 11 ? 'слову' : 'слов';
+function levelRows(by, all){
+  const ns = [...new Set([...(all ? PRESETS_L : []), ...Object.keys(by).map(Number).filter(n => by[n] > 0)])].sort((x, y) => x - y);
+  return `<div class="list">${ns.map(n => { const c = by[n] || 0;
+    return `<div class="item"><span>По ${n} ${wordsW(n)}</span><b>${c} ${plur(c, ['прохождение', 'прохождения', 'прохождений'])}</b></div>`; }).join('')}</div>`;
+}
+function levelsHTML(mode){
+  const by = (D.byMode && D.byMode[mode]) || {}, total = Object.values(by).reduce((s, v) => s + v, 0);
+  return `<h3>${mode === 'choose' ? '☑️ Выбор перевода' : '✍️ Написать перевод'} · тренировок: ${total}</h3>${levelRows(by, true)}`;
+}
+function legacyHTML(){
+  const by = D.byN || {};
+  return Object.values(by).some(v => v > 0) ? `<h3>Ранее (режим не фиксировался)</h3>${levelRows(by, false)}` : '';
 }
 function renderStats(){
   const tot = D.ok + D.bad, pct = tot ? Math.round(D.ok / tot * 100) : 0;
@@ -580,7 +591,7 @@ function renderStats(){
   <div class="card hero"><div class="ringbox">${ring(pct)}<div class="rc"><span data-n="${pct}">0</span><small>%</small></div></div>
     <div class="col"><div><b style="color:var(--ok)" data-n="${D.ok}">0</b><span>правильных</span></div><div><b style="color:var(--bad)" data-n="${D.bad}">0</b><span>неправильных</span></div>
     <div><b data-n="${D.words.length}">0</b><span>слов в словаре</span></div></div></div>
-  ${levelsHTML()}
+  ${levelsHTML('choose')}${levelsHTML('write')}${legacyHTML()}
   <h3>Чаще всего ошибаюсь</h3>
   ${top.length ? `<div class="list">${top.map((w,i) => `<div class="item"><i class="eb" style="--w:${Math.max(12, w.bad/mx*100)}%;--d:${i*60}ms"></i><span><b>${esc(w.en)}</b><br>${esc(w.ru)}</span><small style="color:var(--bad)">${w.bad}${w.err ? ' ● не выучено' : ''}</small></div>`).join('')}</div>` : `<div class="empty">Ошибок пока нет</div>`}
   <div style="height:16px"></div>
